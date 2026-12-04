@@ -49,7 +49,7 @@ sys.path.insert(0, str(app_dir))
 
 BRIGHTSIGN_HELP_DIR = app_dir / "brightsign_help"
 
-from parser import parse_menu_docx, MenuParseError, DayMenu, DAY_NAMES, format_month_day, apply_row_edits
+from parser import parse_menu_docx, MenuParseError, DayMenu, DAY_NAMES, format_month_day, apply_row_edits, STANDARD_LABELS
 from renderer import render_days, render_preview_png_bytes, RenderValidationError
 import brightsign_client
 import bpsx_schedule
@@ -125,15 +125,14 @@ INSTRUCTIONS_TEXT = """HOW TO COOK UP MENU SIGNS, STEP BY STEP
        Main Entrée: <item>
        Veggie Entrée: <item>
    One dish can cover both entrées with "Main & Veggie Entrée: <item>".
+   For an outside vendor's lunch, use "Lunch Catered By: <name>".
    Any other line under a day isn't put on the sign; the preview warns you
    and lists them, so check that list before sending the menu out.
    Wednesday can additionally have a standalone "Assorted Sushi" line.
    Not every day needs every line — a day can skip a soup, an entrée,
    etc., and that row is simply left off that day's sign. Friday usually
-   has only ONE soup line (veg OR non-veg, not both, though it can also
-   have none) — whichever is present is used and labeled to match; having
-   BOTH on Friday is still treated as an error (that's ambiguous, not
-   just sparse).
+   has only ONE soup line (veg OR non-veg); if it lists both, both go on
+   the sign and the preview warns you.
    Each day's heading should appear exactly once. The menu can be plain
    lines or laid out in a Word table — both are read. A day whose only
    text is a note like "Office Closed" gets a CLOSED sign; a day that has
@@ -163,13 +162,14 @@ INSTRUCTIONS_TEXT = """HOW TO COOK UP MENU SIGNS, STEP BY STEP
 4. Whip Up a Preview
    Reads the document and renders all five days on screen at reduced
    size so you can check the content and layout before generating the
-   final files. Parsing only fails if a day ends up with nothing
-   recognized at all (likely a formatting problem, not an intentionally
-   sparse day), if Friday lists both soup lines at once, or if a day's
-   heading appears twice — you'll get an error describing exactly what's
-   wrong. If a re-parse fails, the previous preview (and what the export
-   buttons act on) stays as it was. The buttons are greyed out while a
-   preview, export, or update is cooking.
+   final files. "Edit Items…" on any day changes a line, drops it (clear
+   it), or adds one with "Add a Line", so you can fix a sign right away
+   without waiting for the document to be corrected. A day with nothing
+   recognized shows up blank: add its items before exporting or pushing
+   it. Parsing only fails if a day's heading is missing or appears twice.
+   If a re-parse fails, the previous preview (and what the export buttons
+   act on) stays as it was. The buttons are greyed out while a preview,
+   export, or update is cooking.
 
 5. Push to Player…  (the weekly step)
    Plug in the orange ethernet cable, then click "Push to Player…".
@@ -407,17 +407,22 @@ def show_brightsign_instructions(root: Tk):
 PLAYER_CONFIG_PATH = Path.home() / ".cafe_menu_brightsign_player.json"
 
 
-def _skipped_lines_warning(days: list[DayMenu]) -> str | None:
-    """Popup text listing document lines missing from the signs, or None."""
-    found = [f"{day.day_name}: {line}" for day in days for line in day.skipped_lines]
-    if not found:
+def _menu_warning(days: list[DayMenu]) -> str | None:
+    """Popup text for anything on the previewed signs that needs a look, or None."""
+    parts = []
+    skipped = [f"{day.day_name}: {line}" for day in days for line in day.skipped_lines]
+    if skipped:
+        parts.append("These lines from the document aren't on the signs:\n\n" + "\n".join(skipped))
+    empty = [day.day_name for day in days if not day.closed and not day.rows]
+    if empty:
+        parts.append(f"No menu items on: {', '.join(empty)}. A blank sign can't be exported or pushed.")
+    for day in days:
+        if day.day_name == "Friday" and {"Veg Soup Du Jour", "Soup Du Jour"} <= {r.label for r in day.rows}:
+            parts.append("Friday has both soups; it usually has only one.")
+    if not parts:
         return None
-    return (
-        "These lines from the document aren't on the signs:\n\n"
-        + "\n".join(found)
-        + "\n\nIf one of them is a menu item, change it in the document to a "
-        "standard label (like \"Main Entrée: ...\") and preview again."
-    )
+    parts.append("To fix a sign now, use Edit Items… on that day (Add a Line puts a missing item on it).")
+    return "\n\n".join(parts)
 
 
 def _load_player_config() -> dict:
@@ -637,6 +642,7 @@ class App:
         # remove the row}. self.days is always parsed days with edits applied.
         self._parsed_days: list[DayMenu] | None = None
         self.edits: dict[str, dict[str, str]] = {}
+        self.added: dict[str, dict[str, str]] = {}  # day name → {new row label → item}
         self._edits_start: date | None = None  # the week the edits were made for
         self._pending_parsed: list[DayMenu] | None = None
         self.preview_widgets: dict[str, tuple] = {}  # day name → (heading Label, image Label)
@@ -893,7 +899,7 @@ class App:
         )
         if path:
             self.docx_path = path
-            self.edits = {}  # edits belong to the document they were made on
+            self.edits, self.added = {}, {}  # they belong to the document they were made on
             self.file_label.config(text=Path(path).name, fg=FG)
 
     def parse_and_preview(self):
@@ -934,10 +940,9 @@ class App:
 
         parsed_days = new_days
         if self._edits_start not in (None, start):
-            self.edits = {}  # a different week's menu: old edits don't apply
+            self.edits, self.added = {}, {}  # a different week's menu: old edits don't apply
         self._edits_start = start
-        new_days = [apply_row_edits(d, self.edits[d.day_name]) if d.day_name in self.edits else d
-                    for d in parsed_days]
+        new_days = [self._with_edits(d) for d in parsed_days]
 
         self.status_label.config(text="Plating the preview…", fg=MUTED_FG)
         self.root.update_idletasks()
@@ -1010,18 +1015,23 @@ class App:
         self.status_label.config(text="Fresh off the grill — give it a taste-test before you plate it up.", fg=GOOD_FG)
         self._set_busy(False)
 
-        warning = _skipped_lines_warning(new_days)
+        warning = _menu_warning(new_days)
         if warning:
-            self.status_label.config(text="Preview's up, but some lines didn't make the sign.", fg=BAD_FG)
+            self.status_label.config(text="Preview's up, but something needs a look.", fg=BAD_FG)
             messagebox.showwarning("Something Fell Off the Plate", warning)
+
+    def _with_edits(self, parsed: DayMenu) -> DayMenu:
+        return apply_row_edits(
+            parsed, self.edits.get(parsed.day_name, {}), self.added.get(parsed.day_name))
 
     def _day_heading(self, day: DayMenu) -> str:
         text = f"{day.day_name} — {format_month_day(day.menu_date)}"
-        return text + "  (edited)" if self.edits.get(day.day_name) else text
+        edited = self.edits.get(day.day_name) or self.added.get(day.day_name)
+        return text + "  (edited)" if edited else text
 
     def edit_day(self, day_name: str):
-        """Dialog to change one day's menu items by hand (or blank one to drop
-        its row), then re-render just that day's preview."""
+        """Dialog to change, add or drop (blank) one day's menu items by hand,
+        then re-render just that day's preview."""
         if self._busy or not self.days or not self._parsed_days:
             return
         idx = next(i for i, d in enumerate(self.days) if d.day_name == day_name)
@@ -1038,49 +1048,92 @@ class App:
         ).pack(anchor="w", padx=16, pady=(16, 2))
         Label(
             win, text="Change any item. Clear one to take its row off the sign.\n"
+                      "Add a Line puts a new one on; pick a label or type your own.\n"
                       "Edits last until you pick a different document or week.",
             bg=BG, fg=MUTED_FG, justify="left", anchor="w",
         ).pack(anchor="w", padx=16, pady=(0, 10))
 
+        if parsed.skipped_lines:
+            Label(
+                win, text="In the document but not on the sign:\n" + "\n".join(parsed.skipped_lines),
+                bg=BG, fg=BAD_FG, justify="left", anchor="w", wraplength=620,
+            ).pack(anchor="w", padx=16, pady=(0, 10))
+
         grid = Frame(win, bg=BG)
         grid.pack(fill="x", padx=16)
         grid.columnconfigure(1, weight=1)
-        entries: dict[str, StringVar] = {}
-        shown = {r.label: r.item for r in current.rows}
-        for i, row in enumerate(parsed.rows):
-            Label(grid, text=row.label, bg=BG, fg=FG, anchor="w").grid(row=i, column=0, sticky="w", pady=3)
-            var = StringVar(value=shown.get(row.label, ""))
-            entries[row.label] = var
-            Entry(grid, textvariable=var, width=60, bg=PANEL_BG, fg=FG,
-                  insertbackground=FG, relief="flat").grid(row=i, column=1, sticky="ew", padx=(10, 0), pady=3)
 
-        def apply(new_edits: dict[str, str]):
-            if new_edits and not any(
-                new_edits.get(label, item).strip() for label, item in original.items()
-            ):
+        def item_entry(row: int, value: str) -> StringVar:
+            var = StringVar(value=value)
+            Entry(grid, textvariable=var, width=60, bg=PANEL_BG, fg=FG,
+                  insertbackground=FG, relief="flat").grid(row=row, column=1, sticky="ew", padx=(10, 0), pady=3)
+            return var
+
+        # One line per row from the document, then any added earlier.
+        shown = {r.label: r.item for r in current.rows}
+        previously_added = [label for label in self.added.get(day_name, {}) if label not in original]
+        entries: dict[str, StringVar] = {}
+        for i, label in enumerate([*original, *previously_added]):
+            Label(grid, text=label, bg=BG, fg=FG, anchor="w").grid(row=i, column=0, sticky="w", pady=3)
+            entries[label] = item_entry(i, shown.get(label, ""))
+        new_lines: list[tuple[StringVar, StringVar]] = []
+
+        def add_line():
+            i = len(entries) + len(new_lines)
+            taken = set(entries) | {label.get() for label, _ in new_lines}
+            free = [label for label in STANDARD_LABELS if label not in taken]
+            label_var = StringVar()
+            box = ttk.Combobox(grid, textvariable=label_var, values=free, width=18)
+            box.grid(row=i, column=0, sticky="w", pady=3)
+            new_lines.append((label_var, item_entry(i, "")))
+            box.focus_set()
+
+        def apply(new_edits: dict[str, str], new_added: dict[str, str]):
+            if (new_edits or new_added) and not apply_row_edits(parsed, new_edits, new_added).rows:
                 messagebox.showwarning("Empty Plate", "A day needs at least one item.", parent=win)
                 return
-            if new_edits:
-                self.edits[day_name] = new_edits
-            else:
-                self.edits.pop(day_name, None)
+            for store, value in ((self.edits, new_edits), (self.added, new_added)):
+                if value:
+                    store[day_name] = value
+                else:
+                    store.pop(day_name, None)
             win.destroy()
             self._rerender_day(idx)
 
         def save():
-            apply({label: var.get().strip() for label, var in entries.items()
-                   if var.get().strip() != original[label]})
+            values = {label: var.get().strip() for label, var in entries.items()}
+            new_edits = {label: v for label, v in values.items()
+                         if label in original and v != original[label]}
+            new_added = {label: v for label, v in values.items() if label not in original and v}
+            standard = {label.lower(): label for label in STANDARD_LABELS}
+            for label_var, item_var in new_lines:
+                label, item = label_var.get().strip(), item_var.get().strip()
+                label = standard.get(label.lower(), label)
+                if label == "Assorted Sushi":
+                    item = item or label
+                if not label and not item:
+                    continue
+                if not label or not item:
+                    messagebox.showwarning("Missing info", "A new line needs both a label and an item.", parent=win)
+                    return
+                taken = {t.lower() for t in [*new_added, *(k for k, v in values.items() if v)]}
+                if label.lower() in taken:
+                    messagebox.showwarning(
+                        "Double Serving", f"There's already a {label} line. Change that one instead.", parent=win)
+                    return
+                new_added[label] = item
+            apply(new_edits, new_added)
 
         buttons = Frame(win, bg=BG)
         buttons.pack(fill="x", padx=16, pady=16)
         ttk.Button(buttons, text="Save", command=save).pack(side="right")
         ttk.Button(buttons, text="Cancel", command=win.destroy).pack(side="right", padx=(0, 8))
-        ttk.Button(buttons, text="Reset to Document", command=lambda: apply({})).pack(side="left")
+        ttk.Button(buttons, text="Reset to Document", command=lambda: apply({}, {})).pack(side="left")
+        ttk.Button(buttons, text="Add a Line", command=add_line).pack(side="left", padx=(8, 0))
 
     def _rerender_day(self, idx: int):
         parsed = self._parsed_days[idx]
-        edits = self.edits.get(parsed.day_name)
-        new_day = apply_row_edits(parsed, edits) if edits else parsed
+        new_day = self._with_edits(parsed)
         variant = self._variants_by_day()[parsed.day_name]
         self.status_label.config(text=f"Re-plating {parsed.day_name}…", fg=MUTED_FG)
         self._set_busy(True)

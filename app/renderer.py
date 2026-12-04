@@ -63,6 +63,11 @@ def render_days(
                 device_scale_factor=SCALE,
             )
             for day in days:
+                if strict and not day.closed and not day.rows:
+                    raise RenderValidationError(
+                        f"{day.day_name}: there are no menu items, so the sign would "
+                        "be blank. Add them with Edit Items, or leave this day unchecked."
+                    )
                 day_variant = variant if isinstance(variant, str) else variant[day.day_name]
                 html_str = build_day_html(day, variant=day_variant)
                 page.set_content(html_str, wait_until="load")

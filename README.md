@@ -16,7 +16,7 @@ chore into a one-click tool.
 
 1. **Parses** the week's lunch menu from a `.docx` file — plain lines or
    a Word table — and handles a Wednesday sushi-only row, Friday's
-   veg/non-veg soup ambiguity, office-closed days, and days that simply
+   veg/non-veg soup lines, catered lunches, office-closed days, and days that simply
    skip an item (not every day has every line every week; a missing item
    is just left off that day's sign). Tolerates Word's AutoFormat
    look-alike characters (non-breaking hyphens/spaces, curly dashes) in
@@ -27,8 +27,8 @@ chore into a one-click tool.
    day's rows wouldn't fit in the sign's height. Twenty **holiday
    designs** (New Year's through Christmas) can go on chosen days instead,
    and the app reminds you when one is coming up.
-   After a preview, **Edit Items…** on any day changes one line of that day's
-   sign by hand (clear a line to drop it); edits survive re-previewing the same
+   After a preview, **Edit Items…** on any day changes, drops (clear it) or
+   adds lines on that day's sign by hand; edits survive re-previewing the same
    document and week.
 3. **Publishes to BrightSign** three ways:
    - **Push to Player** — sends the new PNGs straight to the player over
@@ -137,7 +137,9 @@ ditto -c -k --sequesterRsrc --keepParent "dist/The Cafe Menu Sign Generator.app"
 2. Confirm the **Starting Monday** date (defaults to the upcoming Monday).
 3. Pick **House Special** (maroon, default) or **Lighter Fare** (alt) design.
 4. **Whip Up a Preview** — review all five days on screen. If any label or
-   item text is at risk of wrapping, fix the source document and re-parse.
+   item text is at risk of wrapping, shorten it with **Edit Items…** or fix the
+   source document and re-parse. A line the app didn't recognize can be put on
+   the sign with **Edit Items… → Add a Line**.
    A failed re-parse leaves the previous preview (and what the action
    buttons act on) in place; action buttons are greyed out while a job runs.
 5. **Push to Player…** — with the laptop plugged into the player's

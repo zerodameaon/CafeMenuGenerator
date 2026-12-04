@@ -118,6 +118,23 @@ warning popup (it doesn't block export). The weekly "locally sourced" footer
 is excluded because it lands in Friday's block in every real document; closed
 days are excluded because their block's text is the closure notice.
 
+### Fix a sign by hand instead of blocking (2026-12-04)
+
+The user wants to be able to get a new week's menu up first and fix document or
+parser problems later. So a single day's problem no longer fails the parse:
+a day with no recognized lines comes back empty (`render_days(strict=True)`
+refuses to export or push it until it has a row), and a Friday with both soups
+keeps both and warns. **Edit Items…** has **Add a Line**; added rows are kept in
+`App.added`, apart from edits, and `apply_row_edits` slots them into the
+`STANDARD_LABELS` order. A missing or duplicated day heading is still an error.
+
+### "Lunch Catered By" line (2026-12-04)
+
+The Dec 7-11 document's Friday replaced the entrées with `Lunch Catered By:
+Driftwood Deli`, which was skipped as an unknown label. It now parses to one
+emphasized row labeled `Catered Lunch` ("LUNCH CATERED BY" is too long for the
+label column).
+
 ### Missing menu items are dropped, not errors (2026-08-28)
 
 `parser.py`'s `_parse_day_block()` originally treated every field
@@ -135,13 +152,8 @@ row count, so a day with fewer rows just gives each remaining row more
 vertical space — verified by rendering a 3-row day and a real 4-row week
 (`Aug 31-Sept 4.docx`) and confirming no wrapping and no crash.
 
-**Still treated as real errors** (signals of a malformed document, not an
-intentionally sparse day):
-- Friday listing *both* a veg and non-veg soup line — still ambiguous,
-  since exactly one (or now, none) is expected.
-- A day ending up with **zero** recognized rows at all — almost certainly
-  a parsing problem (wrong day-name spelling, garbled formatting) rather
-  than a day that legitimately has nothing on it.
+(At the time, a day with zero rows and a Friday with both soups were still
+parse errors; see the next section.)
 
 Note: there's a pre-existing, unrelated layout characteristic — even a
 full 5-row day doesn't visually fill the canvas's full 600px height (some

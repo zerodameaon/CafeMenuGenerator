@@ -26,7 +26,18 @@ LABEL_MAP = {
     "main & veggie entree": "Main & Veggie",
     "main and veggie entrée": "Main & Veggie",
     "main and veggie entree": "Main & Veggie",
+    # A day where an outside vendor supplies lunch instead of entrées. Shown as
+    # "Catered Lunch": "LUNCH CATERED BY" is too long for the label column.
+    "lunch catered by": "Catered Lunch",
 }
+
+
+# The rows a sign normally has, in the order they appear on it.
+STANDARD_LABELS = [
+    "Breakfast", "Veg Soup Du Jour", "Soup Du Jour", "Main Entrée",
+    "Veggie Entrée", "Main & Veggie", "Catered Lunch", "Assorted Sushi",
+]
+_EMPHASIS_LABELS = {"Main Entrée", "Veggie Entrée", "Main & Veggie", "Catered Lunch"}
 
 
 @dataclass
@@ -208,14 +219,12 @@ def _parse_day_block(day_name: str, block_lines: list[str]) -> list[MenuRow]:
     skip its soup, or have no Veggie Entrée) — a missing line is simply
     left out of that day's sign rather than treated as an error. The
     template's CSS sizes rows by flex weight, not a fixed row count, so a
-    shorter day's rows just take up the freed-up space; no layout changes
-    needed for a variable number of rows.
+    shorter day's rows just take up the freed-up space.
 
-    The only things still treated as real errors are ones that indicate
-    the document itself is malformed rather than a day simply having fewer
-    items: Friday listing both soups at once (ambiguous — should be
-    exactly one or none), and a day ending up with zero rows at all
-    (suggests a parsing problem, not an intentionally sparse day)."""
+    A problem with one day never fails the parse, so it can be fixed with
+    Edit Items in the app: a day with no recognized lines comes back empty
+    (renderer.render_days refuses to export it that way), and a Friday with
+    both soups keeps both (the app warns about it)."""
     parsed: dict[str, str] = {}
     has_sushi = False
 
@@ -239,20 +248,10 @@ def _parse_day_block(day_name: str, block_lines: list[str]) -> list[MenuRow]:
 
     veg = parsed.get("Veg Soup Du Jour")
     nonveg = parsed.get("Soup Du Jour")
-    if day_name == "Friday":
-        if veg and nonveg:
-            raise MenuParseError(
-                "Friday: found both veg and non-veg soup lines; expected only one."
-            )
-        if veg:
-            rows.append(MenuRow(label="Veg Soup Du Jour", item=veg))
-        elif nonveg:
-            rows.append(MenuRow(label="Soup Du Jour", item=nonveg))
-    else:
-        if veg:
-            rows.append(MenuRow(label="Veg Soup Du Jour", item=veg))
-        if nonveg:
-            rows.append(MenuRow(label="Soup Du Jour", item=nonveg))
+    if veg:
+        rows.append(MenuRow(label="Veg Soup Du Jour", item=veg))
+    if nonveg:
+        rows.append(MenuRow(label="Soup Du Jour", item=nonveg))
 
     main_entree = parsed.get("Main Entrée")
     if main_entree is not None:
@@ -266,24 +265,38 @@ def _parse_day_block(day_name: str, block_lines: list[str]) -> list[MenuRow]:
     if combined_entree is not None:
         rows.append(MenuRow(label="Main & Veggie", item=combined_entree, emphasis=True))
 
+    catered = parsed.get("Catered Lunch")
+    if catered is not None:
+        rows.append(MenuRow(label="Catered Lunch", item=catered, emphasis=True))
+
     if day_name == "Wednesday" and has_sushi:
         rows.append(MenuRow(label="Assorted Sushi", item="Assorted Sushi", muted=True))
-
-    if not rows:
-        raise MenuParseError(
-            f"{day_name}: no recognized menu lines found at all — check the "
-            "document's formatting for this day."
-        )
 
     return rows
 
 
-def apply_row_edits(day: DayMenu, edits: dict[str, str]) -> DayMenu:
-    """A copy of `day` with hand edits applied: `edits` maps a row's label to
-    its replacement item text, and an empty replacement removes the row. Labels
-    not on the day are ignored, so an edit made for one document can't break
-    another. Edits live apart from the parsed menu so a re-preview can re-apply
-    them, and "reset" is just dropping them."""
+def _label_rank(label: str) -> int:
+    # Hand-typed labels go after the standard lunch rows, above the sushi.
+    if label in STANDARD_LABELS:
+        return STANDARD_LABELS.index(label) * 2
+    return STANDARD_LABELS.index("Assorted Sushi") * 2 - 1
+
+
+def _new_row(label: str, item: str) -> MenuRow:
+    return MenuRow(label=label, item=item, emphasis=label in _EMPHASIS_LABELS,
+                   muted=label == "Assorted Sushi")
+
+
+def apply_row_edits(
+    day: DayMenu, edits: dict[str, str], added: dict[str, str] | None = None
+) -> DayMenu:
+    """A copy of `day` with hand changes applied. `edits` maps a row's label to
+    its replacement item text, and an empty replacement removes the row; labels
+    not on the day are ignored. `added` maps the label of a new row to its item,
+    and each is slotted into the sign's usual order. If the day already has that
+    label (the document has since been fixed), the added text replaces it rather
+    than showing twice. Changes live apart from the parsed menu so a re-preview
+    can re-apply them, and "reset" is just dropping them."""
     rows = []
     for row in day.rows:
         if row.label not in edits:
@@ -292,4 +305,15 @@ def apply_row_edits(day: DayMenu, edits: dict[str, str]) -> DayMenu:
         item = edits[row.label].strip()
         if item:
             rows.append(dataclasses.replace(row, item=item))
+    for label, item in (added or {}).items():
+        item = item.strip()
+        if not item:
+            continue
+        existing = next((i for i, r in enumerate(rows) if r.label == label), None)
+        if existing is not None:
+            rows[existing] = dataclasses.replace(rows[existing], item=item)
+            continue
+        at = next((i for i, r in enumerate(rows) if _label_rank(r.label) > _label_rank(label)),
+                  len(rows))
+        rows.insert(at, _new_row(label, item))
     return dataclasses.replace(day, rows=rows)
